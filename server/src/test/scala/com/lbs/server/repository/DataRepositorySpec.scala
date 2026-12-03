@@ -103,7 +103,7 @@ class DataRepositorySpec {
   }
 
   @Test
-  def whenPersistMonitoring_thenKeepBestTermAndServiceInstance(): Unit = {
+  def whenPersistMonitoring_thenKeepNotificationHistoryAndServiceInstance(): Unit = {
     val bestTermDateTime = LocalDateTime.of(2026, 9, 10, 9, 30)
     val monitoring = Monitoring(
       userId = 1L,
@@ -128,6 +128,7 @@ class DataRepositorySpec {
       bestTermDateTime = Some(bestTermDateTime),
       serviceInstanceId = Some(123L)
     )
+    monitoring.notifiedTermKeys = (1 to 20).map(id => s"${id}_2026-12-03T12:00").mkString("\n")
 
     val saved = em.persistAndFlush(monitoring)
     em.clear()
@@ -135,5 +136,6 @@ class DataRepositorySpec {
     val found = em.find(classOf[Monitoring], saved.recordId)
     assertThat(found.bestTermDateTime).isEqualTo(bestTermDateTime)
     assertThat(found.serviceInstanceId.longValue()).isEqualTo(123L)
+    assertThat(found.notifiedTermKeys).isEqualTo(monitoring.notifiedTermKeys)
   }
 }

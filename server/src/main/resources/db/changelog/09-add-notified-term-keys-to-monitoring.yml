@@ -1,0 +1,14 @@
+databaseChangeLog:
+- changeSet:
+    id: 09
+    author: kamilhojka
+    changes:
+    - addColumn:
+        tableName: monitoring
+        columns:
+        - column:
+            name: notified_term_keys
+            type: TEXT
+            defaultValue: ""
+            constraints:
+              nullable: false

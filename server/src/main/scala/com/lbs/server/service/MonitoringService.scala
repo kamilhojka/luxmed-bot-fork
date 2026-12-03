@@ -21,6 +21,7 @@ import scala.compiletime.uninitialized
 import scala.concurrent.duration.*
 import scala.language.implicitConversions
 import scala.util.Random
+import scala.util.control.NonFatal
 
 @Service
 class MonitoringService extends StrictLogging {
@@ -66,24 +67,29 @@ class MonitoringService extends StrictLogging {
 
   private[service] def handleAvailableTerms(terms: Seq[TermExt], monitoring: Monitoring): Unit = {
     val sortedTerms = terms.sortBy(_.term.dateTimeFrom.get)
-    val betterTerms = Option(monitoring.bestTermDateTime) match {
-      case Some(bestTermDateTime) => sortedTerms.filter(_.term.dateTimeFrom.get.isBefore(bestTermDateTime))
-      case None                   => sortedTerms
-    }
-
-    if (betterTerms.nonEmpty) {
-      logger.debug(s"Found ${betterTerms.length} better terms by monitoring [#${monitoring.recordId}]")
-      if (monitoring.autobook) {
-        bookAppointment(betterTerms.head, monitoring, monitoring.rebookIfExists)
-      } else {
-        notifyUserAboutTerms(betterTerms, monitoring)
-        monitoring.bestTermDateTime = betterTerms.head.term.dateTimeFrom.get
-        dataService.saveMonitoring(monitoring)
-      }
+    if (monitoring.autobook) {
+      sortedTerms.headOption.foreach(bookAppointment(_, monitoring, monitoring.rebookIfExists))
     } else {
-      logger.debug(s"No better terms found for monitoring [#${monitoring.recordId}]")
+      val notifiedKeys = monitoring.notifiedTermKeys.linesIterator.toSet
+      val newTerms = sortedTerms.distinctBy(termKey).filterNot(term => notifiedKeys.contains(termKey(term))).take(5)
+      if (newTerms.nonEmpty) {
+        logger.debug(s"Found ${newTerms.length} new terms by monitoring [#${monitoring.recordId}]")
+        notifyUserAboutTerms(newTerms, monitoring)
+        val previousKeys = monitoring.notifiedTermKeys
+        monitoring.notifiedTermKeys = (notifiedKeys ++ newTerms.map(termKey)).mkString("\n")
+        try dataService.saveMonitoring(monitoring)
+        catch {
+          case NonFatal(ex) =>
+            monitoring.notifiedTermKeys = previousKeys
+            throw ex
+        }
+      } else {
+        logger.debug(s"No new terms found for monitoring [#${monitoring.recordId}]")
+      }
     }
   }
+
+  private def termKey(term: TermExt): String = s"${term.term.scheduleId}_${term.term.dateTimeFrom.get}"
 
   private def monitor(monitoring: Monitoring): Unit = {
     logger.debug(s"Looking for available terms. Monitoring [#${monitoring.recordId}]")

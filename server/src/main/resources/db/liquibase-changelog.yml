@@ -29,3 +29,6 @@ databaseChangeLog:
 - include:
       file: changelog/08-add-service-instance-id-to-monitoring.yml
       relativeToChangelogFile: true
+- include:
+      file: changelog/09-add-notified-term-keys-to-monitoring.yml
+      relativeToChangelogFile: true

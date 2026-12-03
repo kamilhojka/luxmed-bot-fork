@@ -125,6 +125,10 @@ class Monitoring extends RecordId {
   @BeanProperty
   @Column(name = "service_instance_id", nullable = true)
   var serviceInstanceId: JLong = uninitialized
+
+  @BeanProperty
+  @Column(name = "notified_term_keys", nullable = false, columnDefinition = "TEXT")
+  var notifiedTermKeys: String = ""
 }
 
 object Monitoring {

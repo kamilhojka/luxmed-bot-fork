@@ -5,14 +5,34 @@ import com.lbs.bot.Bot
 import com.lbs.bot.model.TelegramMessageSourceSystem
 import com.lbs.server.lang.{En, Localization}
 import com.lbs.server.repository.model.Monitoring
-import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.{assertThat, assertThatThrownBy}
 import org.junit.jupiter.api.Test
+import org.mockito.ArgumentCaptor
 import org.mockito.ArgumentMatchers.{any, anyLong, anyString}
-import org.mockito.Mockito.{mock, times, verify, when}
+import org.mockito.Mockito.{doThrow, mock, times, verify, verifyNoInteractions, when}
 
 import java.time.{LocalDateTime, LocalTime, ZonedDateTime}
+import scala.jdk.CollectionConverters.*
 
 class MonitoringServiceSpec {
+
+  private val bot = mock(classOf[Bot])
+  private val dataService = mock(classOf[DataService])
+  private val apiService = mock(classOf[ApiService])
+  private val localization = mock(classOf[Localization])
+  private val service = newService()
+
+  when(localization.lang(anyLong())).thenReturn(En)
+  when(dataService.saveMonitoring(any())).thenAnswer(invocation => invocation.getArgument(0))
+
+  private def newService(): MonitoringService = {
+    val service = new MonitoringService
+    service.bot = bot
+    service.dataService = dataService
+    service.apiService = apiService
+    service.localization = localization
+    service
+  }
 
   private def termAt(dateTime: LocalDateTime, scheduleId: Long): TermExt = {
     val date   = LuxmedFunnyDateTime(dateTimeLocal = Some(dateTime))
@@ -62,39 +82,145 @@ class MonitoringServiceSpec {
   }
 
   @Test
-  def notifyOnlyWhenAnEarlierTermAppearsAndKeepMonitoringActive(): Unit = {
-    val bot          = mock(classOf[Bot])
-    val dataService  = mock(classOf[DataService])
-    val localization = mock(classOf[Localization])
-    val service      = new MonitoringService
-    service.bot = bot
-    service.dataService = dataService
-    service.localization = localization
-    when(localization.lang(anyLong())).thenReturn(En)
-    when(dataService.saveMonitoring(any())).thenAnswer(invocation => invocation.getArgument(0))
-
+  def notifyAboutNewEarlierAndLaterTermsOnlyOnce(): Unit = {
     val activeMonitoring = monitoring
-    val firstBest        = LocalDateTime.of(2026, 9, 10, 10, 0)
-    val later            = LocalDateTime.of(2026, 9, 10, 12, 0)
-    val better           = LocalDateTime.of(2026, 9, 10, 9, 0)
+    val first = termAt(LocalDateTime.of(2026, 12, 3, 12, 0), 1L)
+    val later = termAt(LocalDateTime.of(2026, 12, 4, 12, 0), 2L)
+    val earlier = termAt(LocalDateTime.of(2026, 12, 2, 12, 0), 3L)
 
-    service.handleAvailableTerms(Seq(termAt(later, 2L), termAt(firstBest, 1L)), activeMonitoring)
+    service.handleAvailableTerms(Seq(first), activeMonitoring)
+    service.handleAvailableTerms(Seq(later, first, earlier), activeMonitoring)
+    service.handleAvailableTerms(Seq(first, earlier, later), activeMonitoring)
 
-    assertThat(activeMonitoring.bestTermDateTime).isEqualTo(firstBest)
-    assertThat(activeMonitoring.active).isTrue
-    verify(bot, times(1)).sendMessage(any(), anyString())
-    verify(dataService, times(1)).saveMonitoring(activeMonitoring)
-
-    service.handleAvailableTerms(Seq(termAt(firstBest, 1L), termAt(later, 2L)), activeMonitoring)
-
-    verify(bot, times(1)).sendMessage(any(), anyString())
-    verify(dataService, times(1)).saveMonitoring(activeMonitoring)
-
-    service.handleAvailableTerms(Seq(termAt(firstBest, 1L), termAt(better, 3L)), activeMonitoring)
-
-    assertThat(activeMonitoring.bestTermDateTime).isEqualTo(better)
-    assertThat(activeMonitoring.active).isTrue
-    verify(bot, times(2)).sendMessage(any(), anyString())
+    val messages = ArgumentCaptor.forClass(classOf[String])
+    verify(bot, times(2)).sendMessage(any(), messages.capture())
     verify(dataService, times(2)).saveMonitoring(activeMonitoring)
+    assertThat(messages.getAllValues.get(1)).contains("/reserve_1_2_", "/reserve_1_3_").doesNotContain("/reserve_1_1_")
+    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(3)
+    assertThat(activeMonitoring.active).isTrue
+  }
+
+  @Test
+  def ignoreLegacyBestTermEvenWhenItIsInThePast(): Unit = {
+    val activeMonitoring = monitoring
+    activeMonitoring.bestTermDateTime = LocalDateTime.of(2026, 11, 26, 13, 30)
+
+    service.handleAvailableTerms(Seq(termAt(LocalDateTime.of(2026, 12, 3, 12, 0), 1L)), activeMonitoring)
+
+    verify(bot, times(1)).sendMessage(any(), anyString())
+    verify(dataService, times(1)).saveMonitoring(activeMonitoring)
+    assertThat(activeMonitoring.active).isTrue
+  }
+
+  @Test
+  def distinguishSchedulesAndTimesAndDeduplicateTheSameTerm(): Unit = {
+    val activeMonitoring = monitoring
+    val date = LocalDateTime.of(2026, 12, 3, 12, 0)
+    val first = termAt(date, 1L)
+
+    service.handleAvailableTerms(Seq(first, first, termAt(date, 2L), termAt(date.plusHours(1), 1L)), activeMonitoring)
+    service.handleAvailableTerms(Seq(first, termAt(date, 2L), termAt(date.plusHours(1), 1L)), activeMonitoring)
+
+    val message = ArgumentCaptor.forClass(classOf[String])
+    verify(bot, times(1)).sendMessage(any(), message.capture())
+    assertThat(message.getValue.split("/reserve_").length - 1).isEqualTo(3)
+    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(3)
+  }
+
+  @Test
+  def rememberTermsAfterTheyDisappearAndAfterRestart(): Unit = {
+    val activeMonitoring = monitoring
+    val term = termAt(LocalDateTime.of(2026, 12, 3, 12, 0), 1L)
+    service.handleAvailableTerms(Seq(term), activeMonitoring)
+    service.handleAvailableTerms(Nil, activeMonitoring)
+
+    val reloadedMonitoring = monitoring
+    reloadedMonitoring.notifiedTermKeys = activeMonitoring.notifiedTermKeys
+    newService().handleAvailableTerms(Seq(term), reloadedMonitoring)
+
+    verify(bot, times(1)).sendMessage(any(), anyString())
+    verify(dataService, times(1)).saveMonitoring(activeMonitoring)
+  }
+
+  @Test
+  def rememberOnlyShownTermsAndSendTheRestOnTheNextCheck(): Unit = {
+    val activeMonitoring = monitoring
+    val date = LocalDateTime.of(2026, 12, 3, 12, 0)
+    val terms = (1L to 7L).map(id => termAt(date.plusHours(id), id))
+
+    service.handleAvailableTerms(terms.reverse, activeMonitoring)
+
+    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(5)
+    service.handleAvailableTerms(terms, activeMonitoring)
+    service.handleAvailableTerms(terms, activeMonitoring)
+
+    val messages = ArgumentCaptor.forClass(classOf[String])
+    verify(bot, times(2)).sendMessage(any(), messages.capture())
+    val sent = messages.getAllValues.asScala.toSeq
+    assertThat(sent.head.split("/reserve_").length - 1).isEqualTo(5)
+    assertThat(sent.head).doesNotContain("/reserve_1_6_", "/reserve_1_7_")
+    assertThat(sent.head.indexOf("/reserve_1_1_")).isLessThan(sent.head.indexOf("/reserve_1_2_"))
+    assertThat(sent(1).split("/reserve_").length - 1).isEqualTo(2)
+    assertThat(sent(1)).contains("/reserve_1_6_", "/reserve_1_7_")
+    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(7)
+    verify(dataService, times(2)).saveMonitoring(activeMonitoring)
+  }
+
+  @Test
+  def keepNotificationHistorySeparateForEachMonitoring(): Unit = {
+    val term = termAt(LocalDateTime.of(2026, 12, 3, 12, 0), 1L)
+    service.handleAvailableTerms(Seq(term), monitoring)
+    service.handleAvailableTerms(Seq(term), monitoring)
+
+    verify(bot, times(2)).sendMessage(any(), anyString())
+  }
+
+  @Test
+  def doNotMarkTermsAsShownWhenSendingFails(): Unit = {
+    val activeMonitoring = monitoring
+    val terms = Seq(termAt(LocalDateTime.of(2026, 12, 3, 12, 0), 1L))
+    doThrow(new RuntimeException("Send failed")).doNothing().when(bot).sendMessage(any(), anyString())
+
+    assertThatThrownBy(() => service.handleAvailableTerms(terms, activeMonitoring)).isInstanceOf(classOf[RuntimeException])
+    assertThat(activeMonitoring.notifiedTermKeys).isEmpty()
+    verifyNoInteractions(dataService)
+
+    service.handleAvailableTerms(terms, activeMonitoring)
+    verify(dataService, times(1)).saveMonitoring(activeMonitoring)
+  }
+
+  @Test
+  def restoreNotificationHistoryWhenSavingFails(): Unit = {
+    val activeMonitoring = monitoring
+    val terms = Seq(termAt(LocalDateTime.of(2026, 12, 3, 12, 0), 1L))
+    when(dataService.saveMonitoring(any()))
+      .thenThrow(new RuntimeException("Save failed"))
+      .thenAnswer(invocation => invocation.getArgument(0))
+
+    assertThatThrownBy(() => service.handleAvailableTerms(terms, activeMonitoring)).isInstanceOf(classOf[RuntimeException])
+    assertThat(activeMonitoring.notifiedTermKeys).isEmpty()
+
+    service.handleAvailableTerms(terms, activeMonitoring)
+    verify(bot, times(2)).sendMessage(any(), anyString())
+    assertThat(activeMonitoring.notifiedTermKeys).isNotEmpty()
+  }
+
+  @Test
+  def retryTheEarliestAutomaticBookingEvenIfItWasPreviouslyShown(): Unit = {
+    val activeMonitoring = monitoring
+    activeMonitoring.autobook = true
+    val date = LocalDateTime.of(2026, 12, 3, 12, 0)
+    activeMonitoring.notifiedTermKeys = s"1_$date"
+    when(apiService.getXsrfToken(anyLong())).thenReturn(Right(XsrfToken("token", Nil)))
+    when(apiService.reservationLockterm(anyLong(), any(), any())).thenReturn(Left(new RuntimeException("Unavailable")))
+    val terms = Seq(termAt(date.plusHours(1), 2L), termAt(date, 1L))
+
+    service.handleAvailableTerms(terms, activeMonitoring)
+    service.handleAvailableTerms(terms, activeMonitoring)
+
+    val request = ArgumentCaptor.forClass(classOf[ReservationLocktermRequest])
+    verify(apiService, times(2)).reservationLockterm(anyLong(), any(), request.capture())
+    assertThat(request.getAllValues.asScala.map(_.scheduleId).toSeq).isEqualTo(Seq(1L, 1L))
+    verifyNoInteractions(bot, dataService)
   }
 }
