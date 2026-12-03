@@ -74,7 +74,7 @@ class MonitoringService extends StrictLogging {
 
   def notifyUserAboutTerms(terms: Seq[TermExt], monitoring: Monitoring): Unit = {
     if (terms.nonEmpty) {
-      val items = new SimpleItemsProvider(terms, pageSize = 1)
+      val items = new SimpleItemsProvider(terms)
       val (message, keyboard) = notificationPage(items, monitoring)
       val messageId = Await.result(bot.sendMessageConfirmed(monitoring.source, message, keyboard), 30.seconds)
       notifications.put((monitoring.source, messageId), (items, monitoring))

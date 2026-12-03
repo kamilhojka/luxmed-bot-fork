@@ -248,7 +248,9 @@ class MonitoringServiceSpec {
     val messages = ArgumentCaptor.forClass(classOf[String])
     verify(bot, times(2)).sendMessageConfirmed(any(), messages.capture(), any())
     verify(dataService, times(2)).saveMonitoring(activeMonitoring)
-    assertThat(messages.getAllValues.get(1)).contains("/reserve_1_3_", "Strona 1 z 2").doesNotContain("/reserve_1_1_")
+    assertThat(messages.getAllValues.get(1))
+      .contains("/reserve_1_3_", "/reserve_1_2_", "Strona 1 z 1")
+      .doesNotContain("/reserve_1_1_")
     assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(3)
     assertThat(activeMonitoring.active).isTrue
   }
@@ -276,8 +278,8 @@ class MonitoringServiceSpec {
 
     val message = ArgumentCaptor.forClass(classOf[String])
     verify(bot, times(1)).sendMessageConfirmed(any(), message.capture(), any())
-    assertThat(message.getValue.split("/reserve_").length - 1).isEqualTo(1)
-    assertThat(message.getValue).contains("Strona 1 z 3")
+    assertThat(message.getValue.split("/reserve_").length - 1).isEqualTo(3)
+    assertThat(message.getValue).contains("Strona 1 z 1")
     assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(3)
   }
 
@@ -297,13 +299,13 @@ class MonitoringServiceSpec {
   }
 
   @Test
-  def reportAllSevenTermsAfterSendingAndBrowseOneAppointmentPerPage(): Unit = {
+  def reportAll67TermsAfterSendingAndBrowseAtMostFiveAppointmentsPerPage(): Unit = {
     val activeMonitoring = monitoring
     val date = LocalDateTime.of(2026, 12, 3, 12, 0)
-    val terms = (1L to 7L).map(id => termAt(date.plusHours(id), id))
+    val terms = (1L to 67L).map(id => termAt(date.plusHours(id), id))
 
     service.handleAvailableTerms(terms.reverse, activeMonitoring)
-    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(7)
+    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(67)
     service.handleAvailableTerms(terms, activeMonitoring)
     service.handleAvailableTerms(Nil, activeMonitoring)
     service.handleAvailableTerms(terms.reverse, activeMonitoring)
@@ -311,21 +313,25 @@ class MonitoringServiceSpec {
     val message = ArgumentCaptor.forClass(classOf[String])
     val keyboard = ArgumentCaptor.forClass(classOf[Option[InlineKeyboard]])
     verify(bot).sendMessageConfirmed(any(), message.capture(), keyboard.capture())
-    assertThat(message.getValue).startsWith("✅ Nowe terminy z monitoringu. Strona 1 z 7\n\n")
-    assertThat(message.getValue).contains("/reserve_1_1_").doesNotContain("/reserve_1_2_")
+    assertThat(message.getValue).startsWith("✅ Nowe terminy z monitoringu. Strona 1 z 14\n\n")
+    (1L to 5L).foreach(id => assertThat(message.getValue).contains(s"/reserve_1_${id}_"))
+    assertThat(message.getValue.split("/reserve_").length - 1).isEqualTo(5)
+    assertThat(message.getValue).doesNotContain("/reserve_1_6_")
     val next = keyboard.getValue.get.buttons.flatten.head.asInstanceOf[TaggedButton]
     assertThat(next.label).isEqualTo("Dalej")
     assertThat(next.tag).isEqualTo(MonitoringService.NextPage)
 
-    (2 to 7).foreach(_ => service.paginateNotification(pageCommand("1", MonitoringService.NextPage)))
+    (2 to 14).foreach(_ => service.paginateNotification(pageCommand("1", MonitoringService.NextPage)))
     val edits = ArgumentCaptor.forClass(classOf[String])
     val keyboards = ArgumentCaptor.forClass(classOf[Option[InlineKeyboard]])
-    verify(bot, times(6)).sendEditMessage(any(), eqTo("1"), edits.capture(), keyboards.capture())
+    verify(bot, times(13)).sendEditMessage(any(), eqTo("1"), edits.capture(), keyboards.capture())
     edits.getAllValues.asScala.zipWithIndex.foreach { case (text, index) =>
-      assertThat(text).contains(s"Strona ${index + 2} z 7", s"/reserve_1_${index + 2}_")
-      assertThat(text.split("/reserve_").length - 1).isEqualTo(1)
+      val pageTerms = terms.slice((index + 1) * 5, (index + 2) * 5)
+      assertThat(text).contains(s"Strona ${index + 2} z 14")
+      pageTerms.foreach(term => assertThat(text).contains(s"/reserve_1_${term.term.scheduleId}_"))
+      assertThat(text.split("/reserve_").length - 1).isEqualTo(pageTerms.size)
     }
-    val previous = keyboards.getAllValues.get(5).get.buttons.flatten.head.asInstanceOf[TaggedButton]
+    val previous = keyboards.getAllValues.get(12).get.buttons.flatten.head.asInstanceOf[TaggedButton]
     assertThat(previous.label).isEqualTo("Wstecz")
     assertThat(previous.tag).isEqualTo(MonitoringService.PreviousPage)
     verify(dataService).saveMonitoring(activeMonitoring)
@@ -339,8 +345,8 @@ class MonitoringServiceSpec {
   def keepPaginationIndependentAcrossNotificationsAndMonitorings(): Unit = {
     val activeMonitoring = monitoring
     val date = LocalDateTime.of(2026, 12, 3, 12, 0)
-    val first = (1L to 3L).map(id => termAt(date.plusHours(id), id))
-    val second = (4L to 5L).map(id => termAt(date.plusHours(id), id))
+    val first = (1L to 11L).map(id => termAt(date.plusHours(id), id))
+    val second = (12L to 18L).map(id => termAt(date.plusHours(id), id))
     service.handleAvailableTerms(first, activeMonitoring)
     service.paginateNotification(pageCommand("1", MonitoringService.NextPage))
     service.handleAvailableTerms(first ++ second, activeMonitoring)
@@ -356,17 +362,17 @@ class MonitoringServiceSpec {
     val edits = ArgumentCaptor.forClass(classOf[String])
     verify(bot, times(3)).sendEditMessage(any(), eqTo("1"), edits.capture(), any())
     val oldPages = edits.getAllValues.asScala.toSeq
-    assertThat(oldPages(0)).contains("Strona 2 z 3", "/reserve_1_2_")
-    assertThat(oldPages(1)).contains("Strona 3 z 3", "/reserve_1_3_")
-    assertThat(oldPages(2)).contains("Strona 2 z 3", "/reserve_1_2_")
+    assertThat(oldPages(0)).contains("Strona 2 z 3", "/reserve_1_6_")
+    assertThat(oldPages(1)).contains("Strona 3 z 3", "/reserve_1_11_")
+    assertThat(oldPages(2)).contains("Strona 2 z 3", "/reserve_1_6_")
     val anotherEdit = ArgumentCaptor.forClass(classOf[String])
     verify(bot).sendEditMessage(any(), eqTo("3"), anotherEdit.capture(), any())
-    assertThat(anotherEdit.getValue).contains("Strona 2 z 3", "/reserve_2_2_")
+    assertThat(anotherEdit.getValue).contains("Strona 2 z 3", "/reserve_2_6_")
     val newEdits = ArgumentCaptor.forClass(classOf[String])
     verify(bot, times(2)).sendEditMessage(any(), eqTo("2"), newEdits.capture(), any())
-    assertThat(newEdits.getAllValues.get(0)).contains("Strona 2 z 2", "/reserve_1_5_")
-    assertThat(newEdits.getAllValues.get(1)).contains("Strona 1 z 2", "/reserve_1_4_")
-    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(5)
+    assertThat(newEdits.getAllValues.get(0)).contains("Strona 2 z 2", "/reserve_1_17_")
+    assertThat(newEdits.getAllValues.get(1)).contains("Strona 1 z 2", "/reserve_1_12_")
+    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(18)
   }
 
   @Test
