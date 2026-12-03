@@ -5,10 +5,17 @@ import com.lbs.bot.PollBot
 import com.lbs.bot.model.*
 import com.lbs.bot.telegram.TelegramModelConverters.*
 
+import scala.concurrent.{ExecutionContext, Future}
+
 class TelegramBot(onCommand: Command => Unit, botToken: String) extends PollBot[TelegramEvent] {
 
   private val telegramBot = new TelegramClient(onReceive, botToken)
   telegramBot.run()
+
+  def sendMessageConfirmed(chatId: String, text: String, buttons: Option[InlineKeyboard]): Future[String] =
+    telegramBot
+      .sendMessage(chatId.toLong, text, replyMarkup = buttons.map(_.mapTo[InlineKeyboardMarkup]))
+      .map(_.messageId.toString)(using ExecutionContext.parasitic)
 
   def sendMessage(chatId: String, text: String): Unit =
     telegramBot.sendMessage(chatId.toLong, text)

@@ -43,8 +43,14 @@ class ChatSpec extends AkkaTestKit {
       viewer.expectMsg(next)
       chat ! command("/help")
       help.expectMsg(command("/help"))
+      val notificationNext = Command(source, Message("old-notification"), Some(MonitoringService.NextPage))
+      chat ! notificationNext
+      awaitAssert(verify(monitoringService).paginateNotification(notificationNext))
       chat ! command("/check_99")
       viewer.expectMsg("99")
+      val notificationPrevious = notificationNext.copy(callbackData = Some(MonitoringService.PreviousPage))
+      chat ! notificationPrevious
+      awaitAssert(verify(monitoringService).paginateNotification(notificationPrevious))
       chat ! command("/reserve_99_100_12345")
       awaitAssert(verify(monitoringService).bookAppointmentByScheduleId(userId.accountId, 99L, 100L, 12345L))
     }

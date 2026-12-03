@@ -2,7 +2,11 @@ package com.lbs.bot
 
 import com.lbs.bot.model.{Event, InlineKeyboard}
 
+import scala.concurrent.Future
+
 trait PollBot[In <: Event] {
+  def sendMessageConfirmed(chatId: String, text: String, buttons: Option[InlineKeyboard]): Future[String]
+
   def sendMessage(chatId: String, text: String): Unit
 
   def sendMessage(chatId: String, text: String, buttons: Option[InlineKeyboard] = None): Unit

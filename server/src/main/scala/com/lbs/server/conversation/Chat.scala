@@ -156,6 +156,9 @@ class Chat(
       val time = timeStr.toLong
       monitoringService.bookAppointmentByScheduleId(userId.accountId, monitoringId, scheduleId, time)
       stay()
+    case Msg(cmd @ CallbackCommand(tag), _) if tag.startsWith(MonitoringService.PaginationPrefix) =>
+      monitoringService.paginateNotification(cmd)
+      stay()
     case Msg(cmd: Command, _) =>
       interactional ! cmd
       stay()

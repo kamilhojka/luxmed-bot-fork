@@ -1,11 +1,11 @@
 package com.lbs.server.conversation
 
 import com.lbs.bot.*
-import com.lbs.bot.model.{Button, Command}
+import com.lbs.bot.model.{Button, Command, InlineKeyboard}
 import com.lbs.server.conversation.Login.UserId
 import com.lbs.server.conversation.Pager.*
 import com.lbs.server.conversation.base.{Conversation, Interactional}
-import com.lbs.server.lang.{Localizable, Localization}
+import com.lbs.server.lang.{Lang, Localizable, Localization}
 import com.lbs.server.util.MessageExtractors
 import com.typesafe.scalalogging.StrictLogging
 import org.apache.pekko.actor.ActorSystem
@@ -56,30 +56,43 @@ class Pager[Data](
     }
 
   private def sendPage(itemsProvider: ItemsProvider[Data], messageId: Option[String] = None): Unit = {
-    val message =
-      makeHeader(itemsProvider.currentPage, itemsProvider.pages) + "\n\n" + itemsProvider.items.zipWithIndex.map {
-        case (d, index) =>
-          makeMessage(d, itemsProvider.currentPage, index)
-      }.mkString
-
-    val previousButton = if (itemsProvider.currentPage > 0) Some(Button(lang.previous, Tags.Previous)) else None
-    val nextButton =
-      if (itemsProvider.currentPage >= 0 && itemsProvider.currentPage < itemsProvider.pages - 1)
-        Some(Button(lang.next, Tags.Next))
-      else None
-    val buttons = previousButton.toSeq ++ nextButton.toSeq
+    val (message, keyboard) = renderPage(itemsProvider, makeMessage, makeHeader, lang)
 
     messageId match {
       case Some(id) =>
-        bot.sendEditMessage(userId.source, id, message, inlineKeyboard = createInlineKeyboard(buttons))
+        bot.sendEditMessage(userId.source, id, message, inlineKeyboard = keyboard)
       case None =>
-        bot.sendMessage(userId.source, message, inlineKeyboard = createInlineKeyboard(buttons))
+        bot.sendMessage(userId.source, message, inlineKeyboard = keyboard)
     }
   }
 }
 
 object Pager {
   val PageSize = 5
+
+  def renderPage[Data](
+    itemsProvider: ItemsProvider[Data],
+    makeMessage: (Data, Int, Int) => String,
+    makeHeader: (Int, Int) => String,
+    lang: Lang,
+    tagPrefix: String = ""
+  ): (String, Option[InlineKeyboard]) = {
+    val message =
+      makeHeader(itemsProvider.currentPage, itemsProvider.pages) + "\n\n" + itemsProvider.items.zipWithIndex.map {
+        case (d, index) =>
+          makeMessage(d, itemsProvider.currentPage, index)
+      }.mkString
+
+    val previousButton =
+      if (itemsProvider.currentPage > 0) Some(Button(lang.previous, tagPrefix + Tags.Previous)) else None
+    val nextButton =
+      if (itemsProvider.currentPage >= 0 && itemsProvider.currentPage < itemsProvider.pages - 1)
+        Some(Button(lang.next, tagPrefix + Tags.Next))
+      else None
+    val buttons = previousButton.toSeq ++ nextButton.toSeq
+
+    (message, createInlineKeyboard(buttons))
+  }
 
   trait ItemsProvider[Data] {
     def pages: Int
@@ -97,16 +110,16 @@ object Pager {
     def isEmpty: Boolean
   }
 
-  class SimpleItemsProvider[Data](fromItems: Seq[Data]) extends ItemsProvider[Data] {
-    private val allPages = fromItems.grouped(PageSize).toSeq
+  class SimpleItemsProvider[Data](fromItems: Seq[Data], pageSize: Int = PageSize) extends ItemsProvider[Data] {
+    private val allPages = fromItems.grouped(pageSize).toSeq
 
     private var index: Int = 0
 
     override def pages: Int = allPages.size
 
-    override def next(): Unit = index += 1
+    override def next(): Unit = index = math.min(index + 1, pages - 1)
 
-    override def previous(): Unit = index -= 1
+    override def previous(): Unit = index = math.max(index - 1, 0)
 
     override def items: Seq[Data] = allPages(index)
 

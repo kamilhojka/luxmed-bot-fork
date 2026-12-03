@@ -293,11 +293,8 @@ object Pl extends Lang {
        |
        |""".stripMargin
 
-  override def availableTermsHeader(size: Int): String =
-    s"""✅ Nowe terminy z monitoringu: <b>$size</b> (maksymalnie 5 w wiadomości).
-       |
-       |<b>➡</b> Wybierz jeden, by go zarezerwować.
-       |Monitoring pozostaje aktywny i powiadomi Cię o kolejnych terminach, których jeszcze nie pokazywał.""".stripMargin
+  override def availableTermsHeader(page: Int, pages: Int): String =
+    s"✅ Nowe terminy z monitoringu. Strona ${page + 1} z $pages"
 
   override def monitoringExpired(monitoring: Monitoring): String =
     s"""❗ Zakres dat monitoringu minął. Monitoring został <b>wyłączony</b>.

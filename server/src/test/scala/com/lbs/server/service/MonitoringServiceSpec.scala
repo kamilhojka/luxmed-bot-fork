@@ -2,18 +2,22 @@ package com.lbs.server.service
 
 import com.lbs.api.json.model.*
 import com.lbs.bot.Bot
-import com.lbs.bot.model.TelegramMessageSourceSystem
-import com.lbs.server.lang.{En, Localization}
+import com.lbs.bot.model.{Command, InlineKeyboard, Message, MessageSource, TaggedButton, TelegramMessageSourceSystem}
+import com.lbs.server.lang.{Pl, Localization}
 import com.lbs.server.repository.model.Monitoring
 import com.lbs.server.util.DateTimeUtil.minutesSinceBeginOf2018
 import org.assertj.core.api.Assertions.{assertThat, assertThatThrownBy}
 import org.junit.jupiter.api.Test
 import org.mockito.ArgumentCaptor
 import org.mockito.ArgumentMatchers.{any, anyLong, anyString, eq as eqTo}
-import org.mockito.Mockito.{doThrow, mock, never, times, verify, verifyNoInteractions, when}
+import org.mockito.Mockito.{mock, never, times, verify, verifyNoInteractions, when}
 
 import java.time.{LocalDateTime, LocalTime, ZonedDateTime}
 import scala.jdk.CollectionConverters.*
+import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.atomic.AtomicInteger
+import scala.concurrent.{Await, ExecutionContext, Future, Promise}
+import scala.concurrent.duration.*
 
 class MonitoringServiceSpec {
 
@@ -23,7 +27,10 @@ class MonitoringServiceSpec {
   private val localization = mock(classOf[Localization])
   private val service = newService()
 
-  when(localization.lang(anyLong())).thenReturn(En)
+  when(localization.lang(anyLong())).thenReturn(Pl)
+  private val messageIds = new AtomicInteger
+  when(bot.sendMessageConfirmed(any(), anyString(), any()))
+    .thenAnswer(_ => Future.successful(messageIds.incrementAndGet().toString))
   when(dataService.saveMonitoring(any())).thenAnswer(invocation => invocation.getArgument(0))
 
   private def newService(): MonitoringService = {
@@ -239,9 +246,9 @@ class MonitoringServiceSpec {
     service.handleAvailableTerms(Seq(first, earlier, later), activeMonitoring)
 
     val messages = ArgumentCaptor.forClass(classOf[String])
-    verify(bot, times(2)).sendMessage(any(), messages.capture())
+    verify(bot, times(2)).sendMessageConfirmed(any(), messages.capture(), any())
     verify(dataService, times(2)).saveMonitoring(activeMonitoring)
-    assertThat(messages.getAllValues.get(1)).contains("/reserve_1_2_", "/reserve_1_3_").doesNotContain("/reserve_1_1_")
+    assertThat(messages.getAllValues.get(1)).contains("/reserve_1_3_", "Strona 1 z 2").doesNotContain("/reserve_1_1_")
     assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(3)
     assertThat(activeMonitoring.active).isTrue
   }
@@ -253,7 +260,7 @@ class MonitoringServiceSpec {
 
     service.handleAvailableTerms(Seq(termAt(LocalDateTime.of(2026, 12, 3, 12, 0), 1L)), activeMonitoring)
 
-    verify(bot, times(1)).sendMessage(any(), anyString())
+    verify(bot, times(1)).sendMessageConfirmed(any(), anyString(), any())
     verify(dataService, times(1)).saveMonitoring(activeMonitoring)
     assertThat(activeMonitoring.active).isTrue
   }
@@ -268,8 +275,9 @@ class MonitoringServiceSpec {
     service.handleAvailableTerms(Seq(first, termAt(date, 2L), termAt(date.plusHours(1), 1L)), activeMonitoring)
 
     val message = ArgumentCaptor.forClass(classOf[String])
-    verify(bot, times(1)).sendMessage(any(), message.capture())
-    assertThat(message.getValue.split("/reserve_").length - 1).isEqualTo(3)
+    verify(bot, times(1)).sendMessageConfirmed(any(), message.capture(), any())
+    assertThat(message.getValue.split("/reserve_").length - 1).isEqualTo(1)
+    assertThat(message.getValue).contains("Strona 1 z 3")
     assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(3)
   }
 
@@ -284,32 +292,132 @@ class MonitoringServiceSpec {
     reloadedMonitoring.notifiedTermKeys = activeMonitoring.notifiedTermKeys
     newService().handleAvailableTerms(Seq(term), reloadedMonitoring)
 
-    verify(bot, times(1)).sendMessage(any(), anyString())
+    verify(bot, times(1)).sendMessageConfirmed(any(), anyString(), any())
     verify(dataService, times(1)).saveMonitoring(activeMonitoring)
   }
 
   @Test
-  def rememberOnlyShownTermsAndSendTheRestOnTheNextCheck(): Unit = {
+  def reportAllSevenTermsAfterSendingAndBrowseOneAppointmentPerPage(): Unit = {
     val activeMonitoring = monitoring
     val date = LocalDateTime.of(2026, 12, 3, 12, 0)
     val terms = (1L to 7L).map(id => termAt(date.plusHours(id), id))
 
     service.handleAvailableTerms(terms.reverse, activeMonitoring)
-
-    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(5)
-    service.handleAvailableTerms(terms, activeMonitoring)
-    service.handleAvailableTerms(terms, activeMonitoring)
-
-    val messages = ArgumentCaptor.forClass(classOf[String])
-    verify(bot, times(2)).sendMessage(any(), messages.capture())
-    val sent = messages.getAllValues.asScala.toSeq
-    assertThat(sent.head.split("/reserve_").length - 1).isEqualTo(5)
-    assertThat(sent.head).doesNotContain("/reserve_1_6_", "/reserve_1_7_")
-    assertThat(sent.head.indexOf("/reserve_1_1_")).isLessThan(sent.head.indexOf("/reserve_1_2_"))
-    assertThat(sent(1).split("/reserve_").length - 1).isEqualTo(2)
-    assertThat(sent(1)).contains("/reserve_1_6_", "/reserve_1_7_")
     assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(7)
-    verify(dataService, times(2)).saveMonitoring(activeMonitoring)
+    service.handleAvailableTerms(terms, activeMonitoring)
+    service.handleAvailableTerms(Nil, activeMonitoring)
+    service.handleAvailableTerms(terms.reverse, activeMonitoring)
+
+    val message = ArgumentCaptor.forClass(classOf[String])
+    val keyboard = ArgumentCaptor.forClass(classOf[Option[InlineKeyboard]])
+    verify(bot).sendMessageConfirmed(any(), message.capture(), keyboard.capture())
+    assertThat(message.getValue).startsWith("✅ Nowe terminy z monitoringu. Strona 1 z 7\n\n")
+    assertThat(message.getValue).contains("/reserve_1_1_").doesNotContain("/reserve_1_2_")
+    val next = keyboard.getValue.get.buttons.flatten.head.asInstanceOf[TaggedButton]
+    assertThat(next.label).isEqualTo("Dalej")
+    assertThat(next.tag).isEqualTo(MonitoringService.NextPage)
+
+    (2 to 7).foreach(_ => service.paginateNotification(pageCommand("1", MonitoringService.NextPage)))
+    val edits = ArgumentCaptor.forClass(classOf[String])
+    val keyboards = ArgumentCaptor.forClass(classOf[Option[InlineKeyboard]])
+    verify(bot, times(6)).sendEditMessage(any(), eqTo("1"), edits.capture(), keyboards.capture())
+    edits.getAllValues.asScala.zipWithIndex.foreach { case (text, index) =>
+      assertThat(text).contains(s"Strona ${index + 2} z 7", s"/reserve_1_${index + 2}_")
+      assertThat(text.split("/reserve_").length - 1).isEqualTo(1)
+    }
+    val previous = keyboards.getAllValues.get(5).get.buttons.flatten.head.asInstanceOf[TaggedButton]
+    assertThat(previous.label).isEqualTo("Wstecz")
+    assertThat(previous.tag).isEqualTo(MonitoringService.PreviousPage)
+    verify(dataService).saveMonitoring(activeMonitoring)
+    assertThat(activeMonitoring.active).isTrue
+  }
+
+  private def pageCommand(messageId: String, tag: String): Command =
+    Command(MessageSource(TelegramMessageSourceSystem, "1"), Message(messageId), Some(tag))
+
+  @Test
+  def keepPaginationIndependentAcrossNotificationsAndMonitorings(): Unit = {
+    val activeMonitoring = monitoring
+    val date = LocalDateTime.of(2026, 12, 3, 12, 0)
+    val first = (1L to 3L).map(id => termAt(date.plusHours(id), id))
+    val second = (4L to 5L).map(id => termAt(date.plusHours(id), id))
+    service.handleAvailableTerms(first, activeMonitoring)
+    service.paginateNotification(pageCommand("1", MonitoringService.NextPage))
+    service.handleAvailableTerms(first ++ second, activeMonitoring)
+    val anotherMonitoring = monitoring
+    anotherMonitoring.recordId = 2L
+    service.handleAvailableTerms(first, anotherMonitoring)
+    service.paginateNotification(pageCommand("3", MonitoringService.NextPage))
+    service.paginateNotification(pageCommand("2", MonitoringService.NextPage))
+    service.paginateNotification(pageCommand("1", MonitoringService.NextPage))
+    service.paginateNotification(pageCommand("2", MonitoringService.PreviousPage))
+    service.paginateNotification(pageCommand("1", MonitoringService.PreviousPage))
+
+    val edits = ArgumentCaptor.forClass(classOf[String])
+    verify(bot, times(3)).sendEditMessage(any(), eqTo("1"), edits.capture(), any())
+    val oldPages = edits.getAllValues.asScala.toSeq
+    assertThat(oldPages(0)).contains("Strona 2 z 3", "/reserve_1_2_")
+    assertThat(oldPages(1)).contains("Strona 3 z 3", "/reserve_1_3_")
+    assertThat(oldPages(2)).contains("Strona 2 z 3", "/reserve_1_2_")
+    val anotherEdit = ArgumentCaptor.forClass(classOf[String])
+    verify(bot).sendEditMessage(any(), eqTo("3"), anotherEdit.capture(), any())
+    assertThat(anotherEdit.getValue).contains("Strona 2 z 3", "/reserve_2_2_")
+    val newEdits = ArgumentCaptor.forClass(classOf[String])
+    verify(bot, times(2)).sendEditMessage(any(), eqTo("2"), newEdits.capture(), any())
+    assertThat(newEdits.getAllValues.get(0)).contains("Strona 2 z 2", "/reserve_1_5_")
+    assertThat(newEdits.getAllValues.get(1)).contains("Strona 1 z 2", "/reserve_1_4_")
+    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(5)
+  }
+
+  @Test
+  def ignoreUnknownMessagesAndChatsAndClampPageBoundaries(): Unit = {
+    val activeMonitoring = monitoring
+    val date = LocalDateTime.of(2026, 12, 3, 12, 0)
+    service.handleAvailableTerms(Seq(termAt(date, 1L)), activeMonitoring)
+    service.paginateNotification(pageCommand("unknown", MonitoringService.NextPage))
+    service.paginateNotification(
+      pageCommand("1", MonitoringService.NextPage)
+        .copy(source = MessageSource(TelegramMessageSourceSystem, "another chat"))
+    )
+    service.paginateNotification(pageCommand("1", "unrelated"))
+    verify(bot, never()).sendEditMessage(any(), anyString(), anyString(), any())
+    service.paginateNotification(pageCommand("1", MonitoringService.PreviousPage))
+    service.paginateNotification(pageCommand("1", MonitoringService.NextPage))
+    val message = ArgumentCaptor.forClass(classOf[String])
+    verify(bot, times(2)).sendEditMessage(any(), eqTo("1"), message.capture(), any())
+    assertThat(message.getValue).contains("Strona 1 z 1", "/reserve_1_1_")
+  }
+
+  @Test
+  def emptyResultsSendNothingAndPreserveHistory(): Unit = {
+    val activeMonitoring = monitoring
+    activeMonitoring.notifiedTermKeys = "already reported"
+    service.handleAvailableTerms(Nil, activeMonitoring)
+    service.notifyUserAboutTerms(Nil, activeMonitoring)
+    assertThat(activeMonitoring.notifiedTermKeys).isEqualTo("already reported")
+    assertThat(activeMonitoring.active).isTrue
+    verifyNoInteractions(bot, dataService)
+  }
+
+  @Test
+  def waitForTelegramConfirmationBeforeReportingAnyAppointments(): Unit = {
+    val activeMonitoring = monitoring
+    val pending = Promise[String]()
+    val sending = new CountDownLatch(1)
+    when(bot.sendMessageConfirmed(any(), anyString(), any())).thenAnswer { _ =>
+      sending.countDown()
+      pending.future
+    }
+    val terms = (1L to 7L).map(id => termAt(LocalDateTime.of(2026, 12, 3, 12, 0).plusHours(id), id))
+    val delivery = Future(service.handleAvailableTerms(terms, activeMonitoring))(using ExecutionContext.global)
+    try {
+      assertThat(sending.await(5, TimeUnit.SECONDS)).isTrue
+      assertThat(activeMonitoring.notifiedTermKeys).isEmpty()
+      verifyNoInteractions(dataService)
+    } finally pending.trySuccess("confirmed")
+    Await.result(delivery, 5.seconds)
+    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(7)
+    verify(dataService).saveMonitoring(activeMonitoring)
   }
 
   @Test
@@ -318,14 +426,16 @@ class MonitoringServiceSpec {
     service.handleAvailableTerms(Seq(term), monitoring)
     service.handleAvailableTerms(Seq(term), monitoring)
 
-    verify(bot, times(2)).sendMessage(any(), anyString())
+    verify(bot, times(2)).sendMessageConfirmed(any(), anyString(), any())
   }
 
   @Test
   def doNotMarkTermsAsShownWhenSendingFails(): Unit = {
     val activeMonitoring = monitoring
-    val terms = Seq(termAt(LocalDateTime.of(2026, 12, 3, 12, 0), 1L))
-    doThrow(new RuntimeException("Send failed")).doNothing().when(bot).sendMessage(any(), anyString())
+    val terms = (1L to 7L).map(id => termAt(LocalDateTime.of(2026, 12, 3, 12, 0).plusHours(id), id))
+    when(bot.sendMessageConfirmed(any(), anyString(), any()))
+      .thenReturn(Future.failed(new RuntimeException("Send failed")))
+      .thenReturn(Future.successful("retry"))
 
     assertThatThrownBy(() => service.handleAvailableTerms(terms, activeMonitoring))
       .isInstanceOf(classOf[RuntimeException])
@@ -333,6 +443,9 @@ class MonitoringServiceSpec {
     verifyNoInteractions(dataService)
 
     service.handleAvailableTerms(terms, activeMonitoring)
+    service.handleAvailableTerms(terms, activeMonitoring)
+    assertThat(activeMonitoring.notifiedTermKeys.linesIterator.size).isEqualTo(7)
+    verify(bot, times(2)).sendMessageConfirmed(any(), anyString(), any())
     verify(dataService, times(1)).saveMonitoring(activeMonitoring)
   }
 
@@ -349,7 +462,7 @@ class MonitoringServiceSpec {
     assertThat(activeMonitoring.notifiedTermKeys).isEmpty()
 
     service.handleAvailableTerms(terms, activeMonitoring)
-    verify(bot, times(2)).sendMessage(any(), anyString())
+    verify(bot, times(2)).sendMessageConfirmed(any(), anyString(), any())
     assertThat(activeMonitoring.notifiedTermKeys).isNotEmpty()
   }
 

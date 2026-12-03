@@ -187,7 +187,7 @@ trait Lang {
 
   def availableTermEntry(term: TermExt, monitoring: Monitoring, index: Int): String
 
-  def availableTermsHeader(size: Int): String
+  def availableTermsHeader(page: Int, pages: Int): String
 
   def monitoringExpired(monitoring: Monitoring): String
 

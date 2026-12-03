@@ -4,7 +4,16 @@ import com.lbs.bot.model.*
 import com.lbs.bot.telegram.TelegramBot
 import com.typesafe.scalalogging.LazyLogging
 
+import scala.concurrent.Future
+
 class Bot(telegram: TelegramBot /* other bots */ ) extends LazyLogging {
+  def sendMessageConfirmed(
+    source: MessageSource,
+    text: String,
+    inlineKeyboard: Option[InlineKeyboard]
+  ): Future[String] =
+    resolveAdapter(source).sendMessageConfirmed(source.chatId, text, inlineKeyboard)
+
   def sendMessage(source: MessageSource, text: String): Unit =
     resolveAdapter(source).sendMessage(source.chatId, text)
 

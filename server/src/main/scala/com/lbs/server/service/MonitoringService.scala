@@ -3,7 +3,10 @@ package com.lbs.server.service
 import com.lbs.api.exception.InvalidLoginOrPasswordException
 import com.lbs.api.json.model.*
 import com.lbs.bot.Bot
-import com.lbs.bot.model.{MessageSource, MessageSourceSystem}
+import com.lbs.bot.model.{Command, MessageSource, MessageSourceSystem}
+import com.lbs.server.conversation.Pager
+import com.lbs.server.conversation.Pager.SimpleItemsProvider
+import com.lbs.server.service.MonitoringService.*
 import com.lbs.common.Scheduler
 import com.lbs.server.ThrowableOr
 import com.lbs.server.lang.Localization
@@ -16,9 +19,10 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Service
 
 import java.time.{LocalDateTime, ZonedDateTime}
-import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.{ConcurrentHashMap, ScheduledFuture}
 import scala.collection.mutable
 import scala.compiletime.uninitialized
+import scala.concurrent.Await
 import scala.concurrent.duration.*
 import scala.language.implicitConversions
 import scala.util.Random
@@ -54,16 +58,41 @@ class MonitoringService extends StrictLogging {
 
   private var checkedOn: ZonedDateTime = uninitialized
 
-  def notifyUserAboutTerms(terms: Seq[TermExt], monitoring: Monitoring): Unit = {
-    val fiveTerms = terms.take(5).zipWithIndex // send only 5 closest terms
+  // shortcut: pagination snapshots live until restart; persist them if navigation must survive restarts.
+  private val notifications = new ConcurrentHashMap[(MessageSource, String), (SimpleItemsProvider[TermExt], Monitoring)]
+
+  private def notificationPage(items: SimpleItemsProvider[TermExt], monitoring: Monitoring) = {
     val messages = lang(monitoring.userId)
+    Pager.renderPage(
+      items,
+      (term, _, index) => messages.availableTermEntry(term, monitoring, index),
+      messages.availableTermsHeader,
+      messages,
+      PaginationPrefix
+    )
+  }
 
-    val message = messages.availableTermsHeader(terms.length) + "\n\n" +
-      fiveTerms.map { case (term, index) =>
-        messages.availableTermEntry(term, monitoring, index)
-      }.mkString
+  def notifyUserAboutTerms(terms: Seq[TermExt], monitoring: Monitoring): Unit = {
+    if (terms.nonEmpty) {
+      val items = new SimpleItemsProvider(terms, pageSize = 1)
+      val (message, keyboard) = notificationPage(items, monitoring)
+      val messageId = Await.result(bot.sendMessageConfirmed(monitoring.source, message, keyboard), 30.seconds)
+      notifications.put((monitoring.source, messageId), (items, monitoring))
+    }
+  }
 
-    bot.sendMessage(monitoring.source, message)
+  def paginateNotification(command: Command): Unit = {
+    command.callbackData match {
+      case Some(NextPage | PreviousPage) =>
+        Option(notifications.get((command.source, command.message.messageId))).foreach { case (items, monitoring) =>
+          items.synchronized {
+            if (command.callbackData.contains(NextPage)) items.next() else items.previous()
+            val (message, keyboard) = notificationPage(items, monitoring)
+            bot.sendEditMessage(command.source, command.message.messageId, message, inlineKeyboard = keyboard)
+          }
+        }
+      case _ => // ignore unrelated callbacks
+    }
   }
 
   private[service] def handleAvailableTerms(terms: Seq[TermExt], monitoring: Monitoring): Unit = {
@@ -72,7 +101,7 @@ class MonitoringService extends StrictLogging {
       sortedTerms.headOption.foreach(bookAppointment(_, monitoring, monitoring.rebookIfExists))
     } else {
       val notifiedKeys = monitoring.notifiedTermKeys.linesIterator.toSet
-      val newTerms = sortedTerms.distinctBy(termKey).filterNot(term => notifiedKeys.contains(termKey(term))).take(5)
+      val newTerms = sortedTerms.distinctBy(termKey).filterNot(term => notifiedKeys.contains(termKey(term)))
       if (newTerms.nonEmpty) {
         logger.debug(s"Found ${newTerms.length} new terms by monitoring [#${monitoring.recordId}]")
         notifyUserAboutTerms(newTerms, monitoring)
@@ -335,4 +364,10 @@ class MonitoringService extends StrictLogging {
     disableOutdated()
     initializeDbChecker()
   }
+}
+
+object MonitoringService {
+  val PaginationPrefix = "monitoring_"
+  val NextPage = PaginationPrefix + Pager.Tags.Next
+  val PreviousPage = PaginationPrefix + Pager.Tags.Previous
 }

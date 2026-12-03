@@ -291,11 +291,8 @@ object Ua extends Lang {
        |
        |""".stripMargin
 
-  override def availableTermsHeader(size: Int): String =
-    s"""✅ Нові терміни з моніторингу: <b>$size</b> (до 5 у повідомленні).
-       |
-       |<b>➡</b> Будь ласка, оберіть один, щоб зарезервувати.
-       |Моніторинг залишається активним і повідомить про терміни, яких ще не показував.""".stripMargin
+  override def availableTermsHeader(page: Int, pages: Int): String =
+    s"✅ Нові терміни з моніторингу. Сторінка ${page + 1} з $pages"
 
   override def monitoringExpired(monitoring: Monitoring): String =
     s"""❗ Діапазон дат моніторингу завершився. Моніторинг було <b>вимкнено</b>.

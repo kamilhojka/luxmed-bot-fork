@@ -291,11 +291,8 @@ object En extends Lang {
        |
        |""".stripMargin
 
-  override def availableTermsHeader(size: Int): String =
-    s"""✅ New appointments from monitoring: <b>$size</b> (up to 5 per message).
-       |
-       |<b>➡</b> Please choose one to reserve.
-       |Monitoring remains active and will notify you about appointments it hasn't shown you yet.""".stripMargin
+  override def availableTermsHeader(page: Int, pages: Int): String =
+    s"✅ New appointments from monitoring. Page ${page + 1} of $pages"
 
   override def monitoringExpired(monitoring: Monitoring): String =
     s"""❗ The monitoring date range has ended. Monitoring has been <b>disabled</b>.
