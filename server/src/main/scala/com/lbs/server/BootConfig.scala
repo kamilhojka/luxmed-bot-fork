@@ -86,7 +86,8 @@ class BootConfig {
     )(actorSystem)
 
   @Bean
-  def bookWithTemplateFactory: UserIdTo[BookWithTemplate] = userId =>    new BookWithTemplate(
+  def bookWithTemplateFactory: UserIdTo[BookWithTemplate] = userId =>
+    new BookWithTemplate(
       userId,
       bot,
       apiService,
@@ -108,6 +109,10 @@ class BootConfig {
   @Bean
   def monitoringsFactory: UserIdTo[Monitorings] =
     userId => new Monitorings(userId, bot, monitoringService, localization, monitoringsPagerFactory)(actorSystem)
+
+  @Bean
+  def monitoringTermsViewerFactory: UserIdTo[MonitoringTermsViewer] =
+    userId => new MonitoringTermsViewer(userId, bot, dataService, monitoringService, localization)(actorSystem)
 
   @Bean
   def monitoringsHistoryFactory: UserIdTo[MonitoringsHistory] =
@@ -148,6 +153,7 @@ class BootConfig {
         rehabBookFactory,
         helpFactory,
         monitoringsFactory,
+        monitoringTermsViewerFactory,
         monitoringsHistoryFactory,
         historyFactory,
         reservedVisitsFactory,

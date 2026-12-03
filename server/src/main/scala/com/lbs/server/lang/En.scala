@@ -119,6 +119,11 @@ object En extends Lang {
 
   override def noActiveMonitorings: String = "ℹ You don't have active monitorings. Create a new one /book"
 
+  override def monitoringUnavailable: String =
+    "ℹ This monitoring does not exist or is no longer active. See /monitorings."
+
+  override def noMonitoringTerms: String = "ℹ There are currently no available appointments matching this monitoring."
+
   override def deactivateMonitoring(monitoring: Monitoring): String =
     s"""<b>➡</b> Are you sure you want to deactivate the monitoring?
        |
@@ -248,6 +253,7 @@ object En extends Lang {
        |${capitalize(city)}: ${monitoring.cityName}
        |Type: ${if (monitoring.autobook) "Auto" else "Manual"}
        |Rebook existing reservation: ${if (monitoring.rebookIfExists) "Yes" else "No"}
+       |🔍 Check now: /check_${monitoring.recordId}
        |<b>➡</b> /cancel_$index
        |
        |""".stripMargin

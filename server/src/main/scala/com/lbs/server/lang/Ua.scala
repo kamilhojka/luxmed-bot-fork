@@ -120,6 +120,11 @@ object Ua extends Lang {
 
   override def noActiveMonitorings: String = "ℹ У вас немає активних моніторингів. Створити новий /book"
 
+  override def monitoringUnavailable: String =
+    "ℹ Цей моніторинг не існує або вже не активний. Перегляньте /monitorings."
+
+  override def noMonitoringTerms: String = "ℹ Наразі немає вільних термінів, що відповідають цьому моніторингу."
+
   override def deactivateMonitoring(monitoring: Monitoring): String =
     s"""<b>➡</b> Ви впевнені, що хочете вимкнути моніторинг?
        |
@@ -248,6 +253,7 @@ object Ua extends Lang {
        |${capitalize(city)}: ${monitoring.cityName}
        |Тип: ${if (monitoring.autobook) "Автоматичний" else "Ручний"}
        |Оновити наявне бронювання: ${if (monitoring.rebookIfExists) "Так" else "Ні"}
+       |🔍 Перевірити зараз: /check_${monitoring.recordId}
        |<b>➡</b> /cancel_$index
        |
        |""".stripMargin

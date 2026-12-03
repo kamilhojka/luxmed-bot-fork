@@ -19,6 +19,7 @@ class Chat(
   rehabBookFactory: UserIdTo[RehabBook],
   helpFactory: UserIdTo[Help],
   monitoringsFactory: UserIdTo[Monitorings],
+  monitoringTermsViewerFactory: UserIdTo[MonitoringTermsViewer],
   monitoringsHistoryFactory: UserIdTo[MonitoringsHistory],
   historyFactory: UserIdTo[HistoryViewer],
   visitsFactory: UserIdTo[ReservedVisitsViewer],
@@ -32,6 +33,7 @@ class Chat(
   private val rehabBook = rehabBookFactory(userId)
   private val help = helpFactory(userId)
   private val monitorings = monitoringsFactory(userId)
+  private val monitoringTermsViewer = monitoringTermsViewerFactory(userId)
   private val monitoringsHistory = monitoringsHistoryFactory(userId)
   private val history = historyFactory(userId)
   private val visits = visitsFactory(userId)
@@ -86,6 +88,13 @@ class Chat(
       stay()
     }
 
+  private def monitoringTermsChat: Step =
+    dialogue(monitoringTermsViewer) { case Msg(TextCommand(CheckMonitoringTerms(id)), _) =>
+      monitoringTermsViewer.restart()
+      monitoringTermsViewer ! id
+      stay()
+    }
+
   private def settingsChat: Step =
     dialogue(settings) { case Msg(TextCommand("/settings"), _) =>
       settings.restart()
@@ -126,6 +135,9 @@ class Chat(
     case Msg(cmd @ TextCommand("/monitorings_history"), _) =>
       self ! cmd
       goto(monitoringsHistoryChat)
+    case Msg(cmd @ TextCommand(CheckMonitoringTerms(_)), _) =>
+      self ! cmd
+      goto(monitoringTermsChat)
     case Msg(cmd @ TextCommand("/history"), _) =>
       self ! cmd
       goto(historyChat)
@@ -154,6 +166,7 @@ class Chat(
     rehabBook.destroy()
     help.destroy()
     monitorings.destroy()
+    monitoringTermsViewer.destroy()
     monitoringsHistory.destroy()
     history.destroy()
     visits.destroy()
@@ -163,5 +176,6 @@ class Chat(
 }
 
 object Chat {
+  val CheckMonitoringTerms: Regex = "/check_(\\d+)".r
   val ReserveTerm: Regex = s"/reserve_(\\d+)_(\\d+)_(\\d+)".r
 }

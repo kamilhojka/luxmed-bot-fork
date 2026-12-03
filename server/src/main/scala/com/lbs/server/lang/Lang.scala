@@ -115,6 +115,10 @@ trait Lang {
 
   def noActiveMonitorings: String
 
+  def monitoringUnavailable: String
+
+  def noMonitoringTerms: String
+
   def deactivateMonitoring(monitoring: Monitoring): String
 
   def deactivated: String

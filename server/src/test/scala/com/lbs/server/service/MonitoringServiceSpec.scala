@@ -5,11 +5,12 @@ import com.lbs.bot.Bot
 import com.lbs.bot.model.TelegramMessageSourceSystem
 import com.lbs.server.lang.{En, Localization}
 import com.lbs.server.repository.model.Monitoring
+import com.lbs.server.util.DateTimeUtil.minutesSinceBeginOf2018
 import org.assertj.core.api.Assertions.{assertThat, assertThatThrownBy}
 import org.junit.jupiter.api.Test
 import org.mockito.ArgumentCaptor
-import org.mockito.ArgumentMatchers.{any, anyLong, anyString}
-import org.mockito.Mockito.{doThrow, mock, times, verify, verifyNoInteractions, when}
+import org.mockito.ArgumentMatchers.{any, anyLong, anyString, eq as eqTo}
+import org.mockito.Mockito.{doThrow, mock, never, times, verify, verifyNoInteractions, when}
 
 import java.time.{LocalDateTime, LocalTime, ZonedDateTime}
 import scala.jdk.CollectionConverters.*
@@ -35,7 +36,7 @@ class MonitoringServiceSpec {
   }
 
   private def termAt(dateTime: LocalDateTime, scheduleId: Long): TermExt = {
-    val date   = LuxmedFunnyDateTime(dateTimeLocal = Some(dateTime))
+    val date = LuxmedFunnyDateTime(dateTimeLocal = Some(dateTime))
     val doctor = Doctor(Some("dr"), None, Some("John"), None, None, 50L, Some("Smith"))
     val term = Term(
       Some("Clinic"),
@@ -79,6 +80,151 @@ class MonitoringServiceSpec {
     )
     monitoring.recordId = 1L
     monitoring
+  }
+
+  @Test
+  def fetchCurrentTermsUsingMonitoringFiltersAndOffsetWithoutSavingOrBooking(): Unit = {
+    val activeMonitoring = monitoring
+    activeMonitoring.dateFrom = ZonedDateTime.now().minusDays(1)
+    activeMonitoring.offset = 3
+    activeMonitoring.notifiedTermKeys = "already shown"
+    when(
+      apiService.getAvailableTerms(anyLong(), anyLong(), any(), anyLong(), any(), any(), any(), any(), any(), anyLong())
+    )
+      .thenReturn(Right(Nil))
+
+    val earliest = LocalDateTime.now().plusHours(3)
+    assertThat(service.findAvailableTerms(activeMonitoring)).isEqualTo(Right(Nil))
+    val latest = LocalDateTime.now().plusHours(3)
+
+    val fromDate = ArgumentCaptor.forClass(classOf[LocalDateTime])
+    verify(apiService).getAvailableTerms(
+      eqTo(1L),
+      eqTo(1L),
+      eqTo(Some(10L)),
+      eqTo(100L),
+      eqTo(None),
+      fromDate.capture(),
+      eqTo(activeMonitoring.dateTo.toLocalDateTime),
+      eqTo(activeMonitoring.timeFrom),
+      eqTo(activeMonitoring.timeTo),
+      anyLong()
+    )
+    assertThat(fromDate.getValue).isAfterOrEqualTo(earliest).isBeforeOrEqualTo(latest)
+    assertThat(activeMonitoring.notifiedTermKeys).isEqualTo("already shown")
+    verifyNoInteractions(bot, dataService)
+  }
+
+  @Test
+  def fetchRehabTermsUsingAllSavedReferralAndFacilityFilters(): Unit = {
+    val activeMonitoring = monitoring
+    activeMonitoring.isRehab = true
+    activeMonitoring.dateFrom = ZonedDateTime.now().plusDays(2)
+    activeMonitoring.serviceVariantId = 200L
+    activeMonitoring.serviceInstanceId = 123L
+    activeMonitoring.referralId = 456L
+    activeMonitoring.referralTypeId = 2
+    activeMonitoring.doctorId = 50L
+    when(
+      apiService.getAvailableRehabTerms(
+        anyLong(),
+        anyLong(),
+        anyString(),
+        anyLong(),
+        anyLong(),
+        anyLong(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any()
+      )
+    ).thenReturn(Right(Nil))
+
+    assertThat(service.findAvailableTerms(activeMonitoring)).isEqualTo(Right(Nil))
+    verify(apiService).getAvailableRehabTerms(
+      1L,
+      1L,
+      "Krakow",
+      200L,
+      123L,
+      456L,
+      2,
+      activeMonitoring.dateFrom.toLocalDateTime,
+      activeMonitoring.dateTo.toLocalDateTime,
+      activeMonitoring.timeFrom,
+      activeMonitoring.timeTo,
+      Some(10L),
+      Some(50L)
+    )
+
+    activeMonitoring.serviceInstanceId = null
+    service.findAvailableTerms(activeMonitoring)
+    verify(apiService).getAvailableRehabTerms(
+      1L,
+      1L,
+      "Krakow",
+      200L,
+      0L,
+      456L,
+      2,
+      activeMonitoring.dateFrom.toLocalDateTime,
+      activeMonitoring.dateTo.toLocalDateTime,
+      activeMonitoring.timeFrom,
+      activeMonitoring.timeTo,
+      Some(10L),
+      Some(50L)
+    )
+    verifyNoInteractions(bot, dataService)
+  }
+
+  @Test
+  def reserveARehabResultUsingTheSameMonitoringSearch(): Unit = {
+    val activeMonitoring = monitoring
+    activeMonitoring.isRehab = true
+    activeMonitoring.serviceVariantId = 200L
+    activeMonitoring.serviceInstanceId = 123L
+    activeMonitoring.referralId = 456L
+    activeMonitoring.referralTypeId = 2
+    val date = LocalDateTime.now().plusDays(1).withSecond(0).withNano(0)
+    when(dataService.findMonitoring(1L, 1L)).thenReturn(Some(activeMonitoring))
+    when(
+      apiService.getAvailableRehabTerms(
+        anyLong(),
+        anyLong(),
+        anyString(),
+        anyLong(),
+        anyLong(),
+        anyLong(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any()
+      )
+    ).thenReturn(Right(List(termAt(date, 7L))))
+    when(apiService.getXsrfToken(1L)).thenReturn(Left(new RuntimeException("Stop before booking")))
+
+    service.bookAppointmentByScheduleId(1L, 1L, 7L, minutesSinceBeginOf2018(date))
+
+    verify(apiService).getXsrfToken(1L)
+    verify(apiService, never()).getAvailableTerms(
+      anyLong(),
+      anyLong(),
+      any(),
+      anyLong(),
+      any(),
+      any(),
+      any(),
+      any(),
+      any(),
+      anyLong()
+    )
+    verify(dataService, never()).saveMonitoring(any())
   }
 
   @Test
@@ -181,7 +327,8 @@ class MonitoringServiceSpec {
     val terms = Seq(termAt(LocalDateTime.of(2026, 12, 3, 12, 0), 1L))
     doThrow(new RuntimeException("Send failed")).doNothing().when(bot).sendMessage(any(), anyString())
 
-    assertThatThrownBy(() => service.handleAvailableTerms(terms, activeMonitoring)).isInstanceOf(classOf[RuntimeException])
+    assertThatThrownBy(() => service.handleAvailableTerms(terms, activeMonitoring))
+      .isInstanceOf(classOf[RuntimeException])
     assertThat(activeMonitoring.notifiedTermKeys).isEmpty()
     verifyNoInteractions(dataService)
 
@@ -197,7 +344,8 @@ class MonitoringServiceSpec {
       .thenThrow(new RuntimeException("Save failed"))
       .thenAnswer(invocation => invocation.getArgument(0))
 
-    assertThatThrownBy(() => service.handleAvailableTerms(terms, activeMonitoring)).isInstanceOf(classOf[RuntimeException])
+    assertThatThrownBy(() => service.handleAvailableTerms(terms, activeMonitoring))
+      .isInstanceOf(classOf[RuntimeException])
     assertThat(activeMonitoring.notifiedTermKeys).isEmpty()
 
     service.handleAvailableTerms(terms, activeMonitoring)

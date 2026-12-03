@@ -5,6 +5,7 @@ import com.lbs.api.json.model.*
 import com.lbs.bot.Bot
 import com.lbs.bot.model.{MessageSource, MessageSourceSystem}
 import com.lbs.common.Scheduler
+import com.lbs.server.ThrowableOr
 import com.lbs.server.lang.Localization
 import com.lbs.server.repository.model.{*, given}
 import com.lbs.server.util.DateTimeUtil.*
@@ -91,40 +92,42 @@ class MonitoringService extends StrictLogging {
 
   private def termKey(term: TermExt): String = s"${term.term.scheduleId}_${term.term.dateTimeFrom.get}"
 
+  def findAvailableTerms(monitoring: Monitoring): ThrowableOr[List[TermExt]] = {
+    val dateFrom = optimizeDateFrom(monitoring.dateFrom.toLocalDateTime, monitoring.offset)
+    if (monitoring.isRehab) {
+      apiService.getAvailableRehabTerms(
+        monitoring.accountId,
+        monitoring.cityId,
+        monitoring.cityName,
+        monitoring.serviceVariantId,
+        Option(monitoring.serviceInstanceId).map(_.toLong).getOrElse(0L),
+        monitoring.referralId,
+        monitoring.referralTypeId,
+        dateFrom,
+        monitoring.dateTo.toLocalDateTime,
+        timeFrom = monitoring.timeFrom,
+        timeTo = monitoring.timeTo,
+        facilityId = Option(monitoring.clinicId).map(_.toLong),
+        doctorId = monitoring.doctorId
+      )
+    } else {
+      apiService.getAvailableTerms(
+        monitoring.accountId,
+        monitoring.cityId,
+        monitoring.clinicId,
+        monitoring.serviceId,
+        monitoring.doctorId,
+        dateFrom,
+        monitoring.dateTo.toLocalDateTime,
+        timeFrom = monitoring.timeFrom,
+        timeTo = monitoring.timeTo
+      )
+    }
+  }
+
   private def monitor(monitoring: Monitoring): Unit = {
     logger.debug(s"Looking for available terms. Monitoring [#${monitoring.recordId}]")
-    val dateFrom = optimizeDateFrom(monitoring.dateFrom.toLocalDateTime, monitoring.offset)
-    val termsEither =
-      if (monitoring.isRehab) {
-        apiService.getAvailableRehabTerms(
-          monitoring.accountId,
-          monitoring.cityId,
-          monitoring.cityName,
-          monitoring.serviceVariantId,
-          Option(monitoring.serviceInstanceId).map(_.toLong).getOrElse(0L),
-          monitoring.referralId,
-          monitoring.referralTypeId,
-          dateFrom,
-          monitoring.dateTo.toLocalDateTime,
-          timeFrom = monitoring.timeFrom,
-          timeTo = monitoring.timeTo,
-          facilityId = Option(monitoring.clinicId).map(_.toLong),
-          doctorId = monitoring.doctorId
-        )
-      } else {
-        apiService.getAvailableTerms(
-          monitoring.accountId,
-          monitoring.cityId,
-          monitoring.clinicId,
-          monitoring.serviceId,
-          monitoring.doctorId,
-          dateFrom,
-          monitoring.dateTo.toLocalDateTime,
-          timeFrom = monitoring.timeFrom,
-          timeTo = monitoring.timeTo
-        )
-      }
-    termsEither match {
+    findAvailableTerms(monitoring) match {
       case Right(terms) =>
         if (terms.nonEmpty) {
           handleAvailableTerms(terms, monitoring)
@@ -206,11 +209,7 @@ class MonitoringService extends StrictLogging {
           (term, monitoring.referralId.toLong, monitoring.referralTypeId.toInt).mapTo[ReservationLocktermRequest]
         else
           term.mapTo[ReservationLocktermRequest]
-      reservationLocktermResponse <- apiService.reservationLockterm(
-        monitoring.accountId,
-        xsrfToken,
-        locktermRequest
-      )
+      reservationLocktermResponse <- apiService.reservationLockterm(monitoring.accountId, xsrfToken, locktermRequest)
       temporaryReservationId = reservationLocktermResponse.value.temporaryReservationId
       response <-
         if (reservationLocktermResponse.value.changeTermAvailable && rebookIfExists) {
@@ -230,11 +229,8 @@ class MonitoringService extends StrictLogging {
             monitoring.accountId,
             xsrfToken,
             temporaryReservationId,
-            apiService.reservationConfirm(
-              _,
-              xsrfToken,
-              (reservationLocktermResponse, term).mapTo[ReservationConfirmRequest]
-            )
+            apiService
+              .reservationConfirm(_, xsrfToken, (reservationLocktermResponse, term).mapTo[ReservationConfirmRequest])
           )
         }
     } yield response
@@ -302,17 +298,7 @@ class MonitoringService extends StrictLogging {
     val monitoringMaybe = dataService.findMonitoring(accountId, monitoringId)
     monitoringMaybe match {
       case Some(monitoring) =>
-        val termsEither = apiService.getAvailableTerms(
-          monitoring.accountId,
-          monitoring.cityId,
-          monitoring.clinicId,
-          monitoring.serviceId,
-          monitoring.doctorId,
-          monitoring.dateFrom.toLocalDateTime,
-          monitoring.dateTo.toLocalDateTime,
-          timeFrom = monitoring.timeFrom,
-          timeTo = monitoring.timeTo
-        )
+        val termsEither = findAvailableTerms(monitoring)
         termsEither match {
           case Right(terms) =>
             val termMaybe = terms.find(term =>
